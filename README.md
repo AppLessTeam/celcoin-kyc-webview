@@ -1,30 +1,111 @@
 # Implementação da Jornada de Onboarding via WebView – AppLess
 
-Esta especificação fornece orientações práticas para integrar a jornada de **KYC** (Know Your Customer) do AppLess via WebView a sistemas e aplicativos de terceiros. O fluxo baseia‑se no processo de criação de propostas e na posterior abertura de contas no BaaS da empresa. Para utilizar os serviços descritos é necessário ter contratado a solução de Onboarding do AppLess juntamente ao BaaS.
+Esta especificação fornece orientações práticas para integrar a jornada de **KYC** (Know Your Customer) do AppLess via WebView a sistemas e aplicativos de terceiros.  
+O fluxo pode ser implementado em duas modalidades: **Faseado** ou **Contínuo**.
 
-## Pré‑requisitos para a integração
+---
 
-- Possuir as credenciais de API do AppLess.  
-- Ter familiaridade com chamadas HTTP, autenticação via *OAuth 2.0* e uso de Webhooks.  
-- Entender as diferenças entre os fluxos (faseado vs. contínuo) para selecionar o modelo adequado de background check e documentoscopia.  
+## Diferença entre os Fluxos
 
-## Fluxo básico de integração
+- **Fluxo Faseado (Flow 1)**  
+  O **background check** é realizado primeiro. Apenas se o cliente for aprovado nesta etapa o link do **WebView** é disponibilizado para captura de selfie e documentos.  
+  - ✅ Vantagem: evita custos de análise de documentos para clientes que seriam reprovados já no background.  
+  - ⚠️ Desvantagem: experiência menos fluida, pois o usuário precisa aguardar liberação antes de continuar.
 
-1. **Criar a proposta** – envie um `POST` para o endpoint `/pay/{{env}}/bank/account` (PF) ou (PJ) com os dados do cliente. A proposta é cadastrada e submetida a uma verificação de **background check**.
+- **Fluxo Contínuo (Flow 2)**  
+  O link do **WebView** é disponibilizado imediatamente após a criação da proposta. O cliente realiza selfie e envio de documentos em paralelo ao **background check**.  
+  - ✅ Vantagem: jornada contínua e mais fluida para o cliente.  
+  - ⚠️ Desvantagem: pode gerar custos desnecessários em análises de documentos de clientes que seriam reprovados no background.
 
-2. **Receber webhooks de aprovação** – se a proposta for aprovada no background check, o AppLess enviará um **webhook** adicional contendo o **link do WebView** para a jornada de captura de selfie, FaceMatch e envio de documentos. Essa URL deve ser aberta pelo cliente final no seu app ou site.
+---
 
-3. **Integrar o WebView no seu aplicativo** – utilize o link recebido para iniciar a jornada. Ajuste o WebView conforme a plataforma:
+## 🔹 Especificação – Fluxo Faseado (Flow 1)
 
-   | Plataforma | Ajuste do WebView | Trecho de referência |
-   |-----------|------------------|----------------------|
-   | **Android** | Habilite o armazenamento local definindo `setDomStorageEnabled(true)`. | `myWebView.getSettings().setDomStorageEnabled(true);` |
-   | **iOS** | Configure um `WKWebView` permitindo reprodução de mídia inline e sem solicitação de ação do usuário. | Ajuste `configuration.mediaTypesRequiringUserActionForPlayback` para `[]` e `allowsInlineMediaPlayback` para `true`. |
-   | **Outras plataformas (React Native/Flutter)** | Procure as configurações do WebView equivalentes para permitir reprodução de mídia inline sem exigir gestos do usuário. | – |
+1. **Criar proposta**  
+   - Enviar `POST /pay/{{env}}/bank/account` (PF ou PJ) com os dados cadastrais.  
+   - AppLess dispara o **background check** imediatamente.
 
-4. **Regras e considerações adicionais**
+2. **Aguardar resultado do background check**  
+   - Se **REPROVED**: webhook com status da proposta: `REPROVED`.  
+   - Se **APPROVED**: webhook com status da proposta: `PENDING` + link do WebView.
 
-   - **Bloqueios de WebView** – evite emuladores, VPNs ou IPs de países diferentes da localização do usuário; esses cenários podem bloquear o acesso ao WebView.  
-   - **Limite de criação de propostas** – apenas uma proposta por documento é permitida a cada 24 horas. Propostas em aberto por mais de 30 dias sem envio de documentação são automaticamente reprovadas.  
-   - **Prazos de análise** – em produção, o resultado das análises (PF ou PJ) pode levar até 48h úteis.  
-   - **Estados das propostas** – durante o processo, a proposta passa por estados como `PENDING`, `APPROVED` ou `REPROVED`.
+3. **Exibir WebView**  
+   - Usuário acessa o link para capturar Selfie, FaceMatch e documentos.  
+   - Ajustes por plataforma:  
+     - **Android**: `myWebView.getSettings().setDomStorageEnabled(true);`  
+     - **iOS**: `configuration.allowsInlineMediaPlayback = true` e `configuration.mediaTypesRequiringUserActionForPlayback = []`  
+     - **React Native/Flutter**: habilitar reprodução de mídia inline.
+
+4. **Resultado final da proposta**  
+   - Webhook com status `APPROVED` ou `REPROVED` após análise de documentos.  
+   - Conta criada se `APPROVED`.
+
+---
+
+## 🔹 Especificação – Fluxo Contínuo (Flow 2)
+
+1. **Criar proposta**  
+   - Enviar `POST /pay/{{env}}/bank/account` (PF ou PJ) com os dados cadastrais.  
+   - AppLess retorna um webhook inicial contendo o link do WebView.
+
+2. **Exibir WebView imediatamente**  
+   - Usuário acessa o link para capturar Selfie, FaceMatch e Documentos **sem aguardar background check**.  
+   - Ajustes por plataforma iguais ao fluxo faseado.
+
+3. **Processos em paralelo**  
+   - Enquanto o usuário está na jornada de documentos, o **background check** é executado.  
+   - A decisão final depende da aprovação em **ambas** as etapas.
+
+4. **Resultado final**  
+   - Webhook com status `APPROVED` (conta criada) ou `REPROVED` (com motivo detalhado).
+
+---
+
+## 🔹 Eventos de Webhook (Faseado/Contínuo)
+
+Durante o processo de Onboarding (KYC), a AppLess dispara webhooks em diferentes etapas.  
+Cada evento representa um marco específico no fluxo de validação e criação da conta.
+
+---
+
+## 📌 Lista de eventos
+
+### 1. `onboarding-backgroundcheck`
+- **Significado**: Indica o resultado do **background check** do cliente.  
+- **Detalhes**: Essa checagem é feita com base nos dados cadastrais informados na proposta.  
+- **Resultados possíveis**: `PENDING`, `APPROVED` ou `REPROVED`.  
+- **Importância**: Caso reprovado, o processo é encerrado nesta fase.
+
+---
+
+### 2. `onboarding-documentscopy`
+- **Significado**: Notifica o status da **documentoscopia**, isto é, a análise dos documentos enviados pelo cliente.  
+- **Detalhes**: Inclui selfie, FaceMatch e upload dos documentos.  
+- **Resultados possíveis**: `PROCESSING`, `APPROVED` ou `REPROVED`.  
+- **Importância**: Etapa crítica de validação de identidade.
+
+---
+
+### 3. `onboarding-proposal`
+- **Significado**: Retorna o **resultado final da proposta** de onboarding.  
+- **Resultados possíveis**: `PROCESSING_DOCUMENTSCOPY`, `APPROVED` ou `REPROVED`.   
+- **Importância**: Define o destino final do processo.
+
+---
+
+### 4. `onboarding-create`
+- **Significado**: Indica que a **conta foi criada com sucesso** após aprovação completa.
+- **Resultados possíveis**: `CONFIRMED` ou `ERROR`.   
+- **Importância**: Marca a conclusão do fluxo de onboarding e a disponibilização da conta no BaaS.
+
+---
+
+## Considerações Comuns
+
+- **Bloqueios de WebView**: evitar emuladores, VPNs ou IPs inconsistentes.  
+- **Limite de propostas**: apenas 1 proposta por documento a cada 24h.  
+- **Expiração**: propostas abertas por mais de 30 dias sem documentação são reprovadas automaticamente.  
+- **Prazos de análise**: até 48h úteis (em produção).  
+- **Estados possíveis de uma proposta**: `PENDING`, `APPROVED`, `REPROVED`.
+
+---
